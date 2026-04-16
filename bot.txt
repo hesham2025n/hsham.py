@@ -1,0 +1,73 @@
+import os
+import asyncio
+import logging
+import uvicorn
+from starlette.applications import Starlette
+from starlette.responses import PlainTextResponse
+from starlette.routing import Route
+from telegram import Update
+from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+
+# إعدادات أساسية
+BOT_TOKEN = "8443811856:AAHsmuoMZnVZjT8WnHis2B6uFey3TalnE9w"
+# Render هي اللي بتحدد الرابط العام، واحنا بنستخدمه هنا
+WEBHOOK_URL = os.environ.get("RENDER_EXTERNAL_URL")
+PORT = int(os.getenv("PORT", 8000))
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+# أوامر البوت الأساسية (أضف أوامرك هنا)
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text('أهلاً بك! البوت يعمل بنجاح ✅')
+
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text('أرسل /start لبدء استخدام البوت.')
+
+# البناء الأساسي للتطبيق
+application = Application.builder().token(BOT_TOKEN).build()
+application.add_handler(CommandHandler("start", start))
+application.add_handler(CommandHandler("help", help_command))
+
+# ========== إعداد Webhook مع Starlette ==========
+async def healthcheck(request):
+    """نقطة النهاية التي يحتاجها Render للتحقق من صحة الخدمة"""
+    return PlainTextResponse("OK")
+
+async def telegram_webhook(request):
+    """نقطة النهاية لاستقبال تحديثات تليجرام"""
+    try:
+        # الحصول على بيانات التحديث من الطلب
+        data = await request.json()
+        # إنشاء كائن التحديث
+        update = Update.de_json(data, application.bot)
+        # معالجة التحديث بشكل غير متزامن
+        asyncio.create_task(application.process_update(update))
+        return PlainTextResponse("OK")
+    except Exception as e:
+        logger.error(f"خطأ في معالجة التحديث: {e}")
+        return PlainTextResponse("Error", status_code=500)
+
+# تعريف مسارات (routes) التطبيق
+routes = [
+    Route("/healthcheck", healthcheck, methods=["GET"]),
+    Route(f"/webhook/{BOT_TOKEN}", telegram_webhook, methods=["POST"]),
+]
+starlette_app = Starlette(routes=routes)
+
+async def setup_webhook():
+    """دالة لإعداد الـ webhook عند بدء التشغيل"""
+    if WEBHOOK_URL:
+        webhook_url = f"{WEBHOOK_URL}/webhook/{BOT_TOKEN}"
+        await application.bot.set_webhook(webhook_url)
+        logger.info(f"تم تعيين Webhook إلى: {webhook_url}")
+    else:
+        logger.warning("لم يتم العثور على RENDER_EXTERNAL_URL, البوت قد لا يعمل بشكل صحيح.")
+
+@starlette_app.on_event("startup")
+async def on_startup():
+    """يتم تشغيل هذه الدالة عند بدء الخدمة"""
+    await setup_webhook()
+
+if __name__ == "__main__":
+    uvicorn.run(starlette_app, host="0.0.0.0", port=PORT)
